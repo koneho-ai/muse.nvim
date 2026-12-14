@@ -537,6 +537,17 @@ function M.setup(opts)
     panel.open()
     panel.set_mode(mode, mode)
   end, { nargs = "?" })
+  -- Installed as a plugin, plain `nvim` just works: connect the bridge in
+  -- the background once a UI is attached, so the panel is live whenever it
+  -- is opened. Headless runs (tests) have no UI and never auto-connect.
+  -- Opt out with setup({ auto_bridge = false }).
+  if opts.auto_bridge ~= false then
+    vim.schedule(function()
+      if #vim.api.nvim_list_uis() > 0 then
+        M.start_bridge()
+      end
+    end)
+  end
 end
 
 function M.start_mock()

@@ -67,13 +67,26 @@ What works now (tested headless + live in tmux, Neovim 0.13.0):
 
 Neovim 0.10+ (0.13.0 tested). The plugin is plain Lua, no dependencies. A 21-second clip of the panel in action is in `docs/clip.mp4` — list buffers, append to the buffer, then a tour of the avatar states.
 
+Install it as a regular plugin — no launcher script, plain `nvim` just works:
+
+```sh
+mkdir -p ~/.local/share/nvim/site/pack/muse/start
+ln -s /path/to/muse.nvim ~/.local/share/nvim/site/pack/muse/start/muse.nvim
+```
+
 ```vim
 -- lazy.nvim
-{ dir = "~/code/muse-gadget-nvim", config = function()
+{ dir = "~/code/muse.nvim", config = function()
     require("muse").setup({ width = 48 })
 end }
 -- or: add the repo to 'runtimepath' and call require("muse").setup()
 ```
+
+On startup (with a UI attached) the plugin connects the bridge in the
+background, so the panel is live whenever you open it with `:MuseOpen`
+or `:MuseToggle`. Headless runs never auto-connect. Opt out with
+`setup({ auto_bridge = false })` and start it by hand with
+`:MuseBridgeStart`.
 
 Mock daemon (for now):
 
