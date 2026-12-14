@@ -1,0 +1,3 @@
+hello from the fixture
+second line
+third line
