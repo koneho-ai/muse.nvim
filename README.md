@@ -203,6 +203,22 @@ Tests: `tests/bridge/` — stub-bridge unit suite
 (`tests/bridge/run_e2e.sh`: plugin ↔ daemon ↔ fake VM, register +
 invoke + chat + subscribe, all green).
 
+### Side-chat routing
+
+Panel chats go to a dedicated side chat, never the main chat. The
+daemon reads the target chat id at startup from
+`MUSE_BRIDGE_SESSION_ID` (wins) or `session.json` next to
+`muse_bridge.py` (`{"session_id": "<chat id>"}` or a bare id); no
+value means the main chat, as before. It passes the id to
+`send_chat` and `subscribe_chat`, and the turn adopts the canonical
+session id from the acknowledgement — never preset it on the turn,
+or the reply events get filtered out when the two differ (seen live
+in the web gadget's `VoiceBridge`). The subscription is scoped to
+that chat: an unfiltered one streams the main chat and starves the
+turn. `/healthz` reports `"side_chat": true` when one is configured.
+To change the chat: edit `session.json` (or the env var) on backpack
+and restart the `muse-bridge` tmux session.
+
 ## Files
 
 - `lua/muse/init.lua` — setup, commands, sending prompts (`POST /say`)

@@ -22,6 +22,10 @@ recording ONLY shapes/booleans, never token values:
    "subscribe_ok": bool, "register": {"node_id": ..., "platform": ...,
    "device_family": ...}, "chat": {"message": ..., "device_id": ...}}
 
+With FAKEVM_SESSION_ID set, the chat endpoints must also carry that side-
+chat session id (report keys "chat_session_ok" / "subscribe_session_ok"),
+the ack echoes it with is_thread true, and the events are stamped with it.
+
 Usage:
   PYTHONPATH=<sdk src> .verify-venv/bin/python tests/link/fake_vm.py \
     --report /tmp/muse_fakevm_report.json
@@ -30,6 +34,7 @@ Usage:
 import argparse
 import asyncio
 import json
+import os
 import sys
 
 import websockets
@@ -42,6 +47,11 @@ from musegadget.noise import (
 from musegadget.noise.transport import decode_request_envelope, encode_response_envelope
 
 NODE_ID = "homelink-abcdef"
+# Optional expected side-chat session id (env FAKEVM_SESSION_ID). When set,
+# /chat/stream must carry it, /chat/subscribe must carry it, the ack echoes
+# it with is_thread true, and the events are stamped with it — mirroring
+# the real server for a device-owned side chat. Unset: legacy behaviour.
+EXPECTED_SESSION_ID = os.environ.get("FAKEVM_SESSION_ID") or None
 
 
 class FakeVm:
@@ -56,6 +66,7 @@ class FakeVm:
         self.report = {
             "register_ok": False, "invoke_ok": False,
             "chat_ok": False, "subscribe_ok": False,
+            "chat_session_ok": False, "subscribe_session_ok": False,
         }
 
     def _write_report(self):
@@ -115,24 +126,38 @@ class FakeVm:
                         f"unexpected chat message: {body['message'][:80]!r}")
                     assert body["device_id"] == NODE_ID
                     assert body["output_modality"] == "text"
+                    if EXPECTED_SESSION_ID:
+                        assert body.get("session_id") == EXPECTED_SESSION_ID, (
+                            f"chat missing side-chat session id: {body.get('session_id')!r}")
+                        self.report["chat_session_ok"] = True
                     self.report["chat"] = {
                         "message": body["message"][:200], "device_id": body["device_id"],
                     }
                     self.report["chat_ok"] = True
                     self._write_report()
+                    ack_result = {
+                        "message_id": "user-1",
+                        "reply_to_message_id": "user-1",
+                    }
+                    if EXPECTED_SESSION_ID:
+                        ack_result["session_id"] = EXPECTED_SESSION_ID
+                        ack_result["is_thread"] = True
                     await self.send_frame(ServiceFrame.response(
                         frame.stream_id, ApplicationResponse(
                             status=200,
-                            body=json.dumps({"result": {
-                                "message_id": "user-1",
-                                "reply_to_message_id": "user-1",
-                            }}).encode(),
+                            body=json.dumps({"result": ack_result}).encode(),
                             end_body=True,
                         ),
                     ))
                 elif req.path == "/chat/subscribe":
                     assert req.verb == "POST"
-                    assert json.loads(req.body) == {}
+                    sub_body = json.loads(req.body)
+                    if EXPECTED_SESSION_ID:
+                        assert sub_body == {"session_id": EXPECTED_SESSION_ID}, (
+                            f"subscribe body wrong: {sub_body!r}")
+                        self.report["subscribe_session_ok"] = True
+                    else:
+                        assert sub_body == {}
                     await self.send_frame(ServiceFrame.response(
                         frame.stream_id, ApplicationResponse(
                             status=200,
@@ -157,6 +182,9 @@ class FakeVm:
                         {"type": "event", "event": "task.status",
                          "payload": {"status": "completed"}},
                     ]
+                    if EXPECTED_SESSION_ID:
+                        for event in events:
+                            event["payload"]["session_id"] = EXPECTED_SESSION_ID
                     for index, event in enumerate(events):
                         last = index == len(events) - 1
                         await self.send_frame(ServiceFrame.body_chunk(

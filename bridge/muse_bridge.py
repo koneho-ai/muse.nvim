@@ -39,6 +39,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import musegadget.service as service_module
 from musegadget import __version__ as _sdk_version
@@ -60,6 +61,33 @@ SAY_FUTURE_TIMEOUT_S = 118.0
 ATTACHED_WINDOW_S = 60.0
 INVOKE_QUEUE_POLL_S = 25.0
 MAX_BODY_BYTES = 1024 * 1024
+
+def load_chat_session_id() -> str | None:
+    """The dedicated side chat panel chats go to, if configured.
+
+    Env MUSE_BRIDGE_SESSION_ID wins; else session.json next to this file
+    (``{"session_id": "<chat id>"}`` or a bare id string). Empty or absent
+    means None: chats go to the main chat, as before. The id is a chat
+    identifier, not a credential; the daemon never logs its value.
+    """
+    env = os.environ.get("MUSE_BRIDGE_SESSION_ID")
+    if env and env.strip():
+        return env.strip()
+    path = os.environ.get("MUSE_BRIDGE_SESSION_FILE") or str(
+        Path(__file__).resolve().parent / "session.json")
+    try:
+        raw = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = raw
+    value = data.get("session_id") if isinstance(data, dict) else data
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
 
 # The nine nvim.* commands, copied from lua/muse/link/executor.lua
 # COMMAND_SPECS (SDK COMMAND_SPECS dict shape). system.run, file.read,
@@ -168,6 +196,9 @@ class Bridge:
         # (monotonic time, command) per invoke that finished, for /say actions.
         self._completions: list[tuple[float, str]] = []
         self._last_poll = 0.0
+        # Dedicated side chat for /say (None = main chat). Read once at
+        # startup from env or session.json; restart the daemon to change it.
+        self.chat_session_id = load_chat_session_id()
 
     # -- invokes ----------------------------------------------------------
 
@@ -272,12 +303,17 @@ class Bridge:
             text += "\n\nEditor context:\n" + json.dumps(context_json, ensure_ascii=False)[:8000]
         elif isinstance(context, str) and context.strip():
             text += "\n\n" + context.strip()[:8000]
+        # No preset session on the turn: the acknowledgement carries the
+        # chat's canonical session id (the server may assign its own when
+        # the requested id starts a new chat), and the turn adopts it.
+        # Presetting ours made feed() drop every reply event when the two
+        # differed (seen live in the web gadget's VoiceBridge).
         turn = MuseTurn()
         started = time.monotonic()
         # Subscribe BEFORE sending, so no reply event is missed.
         sub_task = asyncio.ensure_future(self._feed_turn(session, turn))
         try:
-            ack = await session.send_chat(text)
+            ack = await session.send_chat(text, session_id=self.chat_session_id)
             if not ack.get("ok"):
                 return {"ok": False, "error": f"send failed: HTTP {ack.get('status')}"}
             response = ack.get("response")
@@ -286,7 +322,17 @@ class Bridge:
             try:
                 turn.acknowledge(response)
             except ValueError:
+                result = response.get("result", response)
+                log.warning(
+                    "chat ack rejected the turn: requested session %s, "
+                    "acknowledged session %s, is_thread %s",
+                    bool(self.chat_session_id),
+                    isinstance(result.get("session_id"), str),
+                    result.get("is_thread"),
+                )
                 return {"ok": False, "error": "bad chat acknowledgement"}
+            log.info("chat turn bound: requested session %s, canonical %s",
+                     bool(self.chat_session_id), bool(turn.session_id))
             deadline = started + SAY_TURN_CAP_S
             while not turn.settled(time.monotonic()):
                 if time.monotonic() >= deadline:
@@ -303,7 +349,9 @@ class Bridge:
 
     async def _feed_turn(self, session: LinkSession, turn: MuseTurn) -> None:
         try:
-            async for event in session.subscribe_chat(None):
+            # Scoped to the panel's chat: an unfiltered subscription streams
+            # the main chat and never delivers the side chat's events.
+            async for event in session.subscribe_chat(self.chat_session_id):
                 try:
                     turn.feed(event)
                 except ValueError:
@@ -385,6 +433,7 @@ def make_handler(bridge: Bridge):
                     "mode": "bridge",
                     "nvim_attached": bridge.nvim_attached(),
                     "registered": bridge.registered(),
+                    "side_chat": bridge.chat_session_id is not None,
                 })
             elif self.path == "/invoke-queue":
                 bridge.record_poll()
@@ -524,6 +573,7 @@ def main() -> int:
     service_module.COMMAND_SPECS = NVIM_COMMAND_SPECS
     fake_port = os.environ.get("MUSE_BRIDGE_FAKEVM_PORT")
     bridge = Bridge()
+    log.info("side chat configured: %s", bridge.chat_session_id is not None)
     try:
         asyncio.run(_main_async(bridge, int(fake_port) if fake_port else None))
     except KeyboardInterrupt:
