@@ -244,6 +244,40 @@ do
   check("ack without message id errors", ok == false)
 end
 
+-- 14. Real-server delta shape: reply_to_message_id is "" (empty, but
+-- truthy in Lua) and parent_message_id is the message's own id. The
+-- naive `or` took the "" as the parent, which matched no user id, so
+-- every delta was ignored and the panel showed an empty reply (live
+-- 2026-12-15). A self-parented message on this turn's chat is a
+-- top-level reply: accepted and bound.
+do
+  local t = turn_mod.new(nil)
+  t:acknowledge(ack({ "user-1" }, "side-1"))
+  local out = t:feed(event("delta.text_append", {
+    message_id = "reply-1", reply_to_message_id = "",
+    parent_message_id = "reply-1", text = "hello ", session_id = "side-1",
+  }))
+  check("self-parented delta on own session accepted (bound=true)",
+    #out == 1 and out[1].type == "reply" and out[1].bound == true
+      and out[1].text == "hello " and out[1].message_id == "reply-1",
+    vim.inspect(out))
+  -- Same shape on another session is still dropped by the filter.
+  local out2 = t:feed(event("delta.text_append", {
+    message_id = "reply-2", reply_to_message_id = "",
+    parent_message_id = "reply-2", text = "nope", session_id = "other",
+  }))
+  check("self-parented delta on another session dropped", #out2 == 0)
+  -- And without a session (unscoped), a self-parent is still dropped:
+  -- the exception needs the event scoped to this turn's chat.
+  local t2 = turn_mod.new(nil)
+  t2:acknowledge(ack({ "user-1" }))
+  local out3 = t2:feed(event("delta.text_append", {
+    message_id = "reply-1", reply_to_message_id = "",
+    parent_message_id = "reply-1", text = "nope",
+  }))
+  check("self-parented delta without a session dropped", #out3 == 0)
+end
+
 if failures > 0 then
   print("test_turn: " .. failures .. " FAILURES")
   os.exit(1)

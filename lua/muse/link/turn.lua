@@ -185,12 +185,16 @@ function Turn:feed(event)
     self._pending[#self._pending + 1] = event
     return {}
   end
+  -- Scoped to this turn's chat: the event's session is the one the ack
+  -- bound this turn to. The message handler needs it: the real server
+  -- sends deltas whose parent is the message itself (see _message).
+  local scoped = self.session_id ~= nil and event_session == self.session_id
   local name = event.event
   if STATUS_EVENTS[name] then
     return self:_status(name, payload)
   end
   if MESSAGE_EVENTS[name] then
-    return self:_message(name, event, payload)
+    return self:_message(name, event, payload, scoped)
   end
   return {}
 end
@@ -244,14 +248,28 @@ function Turn:_ignore(message_id)
   end
 end
 
-function Turn:_message(name, event, payload)
+function Turn:_message(name, event, payload, scoped)
   local message_id = payload.message_id or event.message_id or payload.id
   if type(message_id) ~= "string" or message_id == "" or payload.role == "user" then
     return {}
   end
-  local parent = payload.reply_to_message_id or payload.parent_message_id
+  -- The parent is the first NON-EMPTY id: the real server sends
+  -- reply_to_message_id as "" (empty, but truthy in Lua) with
+  -- parent_message_id set to the message's own id, and a naive `or`
+  -- takes the "" — which matches no user id, so every delta was
+  -- ignored and the panel showed an empty reply (seen live 2026-12-15;
+  -- the fake VM sent reply_to_message_id="user-1", so the e2e never
+  -- showed it). A message whose parent is itself is a top-level reply
+  -- of this turn, accepted when the event is scoped to this turn's
+  -- chat — mirroring the SDK's `scoped and parent == message_id`.
+  local function nonempty(s)
+    return (type(s) == "string" and s ~= "") and s or nil
+  end
+  local parent = nonempty(payload.reply_to_message_id)
+    or nonempty(payload.parent_message_id)
   local reply = self._replies[message_id]
-  if parent and self._user_ids[parent] ~= true and self._replies[parent] == nil then
+  if parent and self._user_ids[parent] ~= true and self._replies[parent] == nil
+      and not (scoped and parent == message_id) then
     if reply == nil then
       self:_ignore(message_id)
     end
@@ -268,10 +286,11 @@ function Turn:_message(name, event, payload)
     self._replies[message_id] = reply
     self._reply_order[#self._reply_order + 1] = message_id
   end
-  local bound = reply.bound
+  local bound = reply.bound or scoped
   if parent then
     local parent_reply = self._replies[parent]
-    bound = self._user_ids[parent] == true
+    bound = scoped
+      or self._user_ids[parent] == true
       or (parent_reply ~= nil and parent_reply.bound)
   end
   local text, streamed, done = reply.text, reply.streamed, reply.done
