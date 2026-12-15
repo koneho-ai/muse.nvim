@@ -123,6 +123,28 @@ do
 end
 
 do
+  -- exec must act on the EDITOR window, not the focused (panel-like) one:
+  -- open a second window holding a muse:// panel buffer (like the real
+  -- panel), focus it, then :%s. editor_buf() skips muse:// buffers, so
+  -- the editor buffer is the target. (A plain second buffer would sort
+  -- first in nvim_list_wins and be picked as "editor" — that is why the
+  -- other window must be a panel buffer.)
+  -- Buffer is {"alpha", "BETA", "gamma", "delta"} at this point.
+  local panel_buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_lines(panel_buf, 0, -1, false, { "gamma" })
+  vim.api.nvim_buf_set_name(panel_buf, "muse://chat")
+  vim.cmd("split")
+  vim.api.nvim_set_current_buf(panel_buf)
+  local r = run_sync("nvim.exec", { command = "%s/gamma/GAMMA/g" })
+  local editor_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local panel_lines = vim.api.nvim_buf_get_lines(panel_buf, 0, -1, false)
+  check("exec :%s acts on the editor buffer, not the focused panel window",
+    r.ok and editor_lines[3] == "GAMMA" and panel_lines[1] == "gamma",
+    vim.inspect(r) .. " editor=" .. table.concat(editor_lines, "|")
+      .. " panel=" .. table.concat(panel_lines, "|"))
+end
+
+do
   local ns = vim.api.nvim_create_namespace("muse_executor_test")
   vim.diagnostic.set(ns, buf, {
     { lnum = 0, col = 0, severity = vim.diagnostic.severity.ERROR, message = "boom" },

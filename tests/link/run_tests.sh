@@ -29,6 +29,11 @@ echo "== httpstream tests =="
   -c "luafile tests/link/test_httpstream.lua" -c "qa"
 HTTP_RC=$?
 
+echo "== executor tests =="
+"$NVIM" --headless -u NONE --noplugin -c "set rtp+=." \
+  -c "luafile tests/link/test_executor.lua" -c "qa"
+EXEC_RC=$?
+
 echo "== api tests =="
 TMPDIR=$(mktemp -d)
 REPORT="$TMPDIR/report.json"
@@ -46,8 +51,8 @@ kill $STUB_PID 2>/dev/null || true
 rm -rf "$TMPDIR"
 trap - EXIT
 
-if [ "$WS_RC" -ne 0 ] || [ "$HTTP_RC" -ne 0 ] || [ "$API_RC" -ne 0 ]; then
-  echo "run_tests: FAILED (ws=$WS_RC httpstream=$HTTP_RC api=$API_RC)"
+if [ "$WS_RC" -ne 0 ] || [ "$HTTP_RC" -ne 0 ] || [ "$EXEC_RC" -ne 0 ] || [ "$API_RC" -ne 0 ]; then
+  echo "run_tests: FAILED (ws=$WS_RC httpstream=$HTTP_RC executor=$EXEC_RC api=$API_RC)"
   exit 1
 fi
 echo "run_tests: all PASS"

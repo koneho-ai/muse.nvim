@@ -168,7 +168,14 @@ class Nvim:
         # Emulation guardrail: no shelling out from the mock agent.
         if command.strip().startswith(("!", "terminal", "shell")):
             raise ValueError("shell commands are blocked in the mock agent")
-        nvim.command(command)
+        # Run in the EDITOR window, not the panel: nvim.command acts on
+        # the current window, and the panel has focus during a turn.
+        _, win = self._editor()
+        nvim.exec_lua(
+            "local win, cmd = ... "
+            "vim.api.nvim_win_call(win, function() vim.cmd(cmd) end)",
+            [win, command],
+        )
         return {"command": command}
 
     def diagnostics(self, buf_id=None):

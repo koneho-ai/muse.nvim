@@ -115,7 +115,8 @@ M.COMMAND_SPECS = {
     },
   },
   ["nvim.exec"] = {
-    description = "Run one editor command (e.g. :%s/.../.../). Shell-like commands are blocked.",
+    description = "Run one arbitrary editor command (e.g. :%s/.../.../, :set number, :sort) in the editor window. "
+      .. "Shell-like commands are blocked.",
     required = {
       command = { type = "string", description = "Editor command to run." },
     },
@@ -284,7 +285,17 @@ local function cmd_exec(params)
   if stripped:sub(1, 1) == "!" or stripped:match("^terminal") or stripped:match("^shell") then
     return err("shell commands are blocked")
   end
-  local ok_cmd, cmd_err = pcall(vim.cmd, command)
+  -- Run in the EDITOR window, not the panel: invokes arrive while the
+  -- panel has focus, so a bare vim.cmd would act on the panel buffer
+  -- (:%s searched the wrong buffer, :set number set the wrong window).
+  -- nvim_win_call restores the previous window afterwards.
+  local _, win = context.editor_buf()
+  if win == nil or not vim.api.nvim_win_is_valid(win) then
+    return err("no editor window")
+  end
+  local ok_cmd, cmd_err = pcall(vim.api.nvim_win_call, win, function()
+    vim.cmd(command)
+  end)
   if not ok_cmd then
     return err("exec failed: " .. tostring(cmd_err))
   end
