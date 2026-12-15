@@ -57,14 +57,27 @@ local link_watch_timer = nil
 local link_complete_timer = nil
 
 -- Side-chat routing: panel chats go to the "Neovim panel" side chat when
--- MUSE_SESSION_ID is set (e.g. in ~/.bashrc on backpack); unset means
--- the main chat, as before. The id is passed to send_chat and
--- subscribe_chat only — never preset on the turn, or the reply events
--- get filtered out when the ack's canonical id differs.
+-- a session id is configured; unset means the main chat, as before.
+-- Resolution order: MUSE_SESSION_ID env, then ~/.muse/session_id file.
+-- The file fallback matters because a tmux server started before the
+-- export keeps the old environment, so nvim launched as a tmux command
+-- never sees .bashrc — the file is always there. The id is passed to
+-- send_chat and subscribe_chat only — never preset on the turn, or the
+-- reply events get filtered out when the ack's canonical id differs.
 local function chat_session_id()
   local id = os.getenv("MUSE_SESSION_ID")
   if id and id ~= "" then
-    return id
+    return vim.trim(id)
+  end
+  local path = (os.getenv("HOME") or "") .. "/.muse/session_id"
+  local f = io.open(path, "r")
+  if f then
+    local content = f:read("*a") or ""
+    f:close()
+    content = vim.trim(content)
+    if content ~= "" then
+      return content
+    end
   end
   return nil
 end
@@ -247,6 +260,16 @@ function M.ask(text)
   -- drive a turn from the chat subscription.
   if link_service then
     if link_service.session and link_service.session.registered then
+      -- Never fall back to the main chat: panel chats go to the side
+      -- chat only. Without a session id, refuse to send instead of
+      -- polluting Main.
+      local session_id = chat_session_id()
+      if not session_id then
+        panel.set_mode("idle", "no side chat")
+        panel.append("system", "No side chat configured — set MUSE_SESSION_ID or ~/.muse/session_id. Message not sent.")
+        vim.notify("muse.nvim: no side chat configured, message not sent", vim.log.levels.WARN)
+        return
+      end
       ensure_link_subscription()
       local turn_mod = require("muse.link.turn")
       local turn = turn_mod.new(nil)
@@ -256,7 +279,7 @@ function M.ask(text)
       -- Send only the user's words. Editor context is NOT prepended:
       -- Muse queries it on demand through the nvim.* commands
       -- (nvim.get_context, nvim.read_buffer, ...), so the chat stays clean.
-      link_service:send_chat(text, chat_session_id(), function(result)
+      link_service:send_chat(text, session_id, function(result)
         vim.schedule(function()
           if not result.ok then
             panel.set_mode("idle", "link error")
