@@ -59,21 +59,25 @@ FONT_BOLD = _find_font(bold=True) or FONT
 TMUX = ["tmux", "-L", "muse-demo"]
 SESSION = "demo"
 
-DEMO_FILE_DEFAULT = "/tmp/muse-demo/average.py"
-DEMO_SOURCE = '''def total(prices):
-    s = 0
-    for p in prices:
-        s += p
-    return s / len(prices)
+DEMO_FILE_DEFAULT = "/tmp/muse-demo/cart.py"
+DEMO_SOURCE = '''def total_above(prices, threshold):
+    total = 0
+    for i in range(len(prices) - 1):
+        if prices[i] > threshold:
+            total += prices[i]
+    return total
 
 
-print(total([10, 20, 30]))
+print(total_above([5, 15, 25], 10))
 '''
 
 PROMPTS = [
-    "what does this function do?",
-    "add a docstring and make it return 0 for an empty list",
-    "rename total to average everywhere in this file",
+    "it prints 15 but should print 40. find the bug",
+    "fix it and add a test at the bottom that proves it",
+    "rename total_above to sum_above everywhere in this file",
+    "add a test case for an empty list at the bottom",
+    "add a count_above function that returns how many prices are above the threshold, with a test",
+    "what's the time complexity of sum_above?",
 ]
 
 TARGET_SECONDS = 60
@@ -186,10 +190,11 @@ def main():
             time.sleep(delay)
 
     def type_text(text):
-        for ch in text:
-            tmux("send-keys", "-t", SESSION, ch)
-            keep(capture())
-            time.sleep(0.06)
+        # Paste the whole prompt at once: char-by-char typing eats most
+        # of the video watching characters appear one by one.
+        tmux("send-keys", "-t", SESSION, "--", text)
+        keep(capture())
+        time.sleep(0.3)
 
     def wait_settled(timeout=TURN_TIMEOUT_S, min_wait=5):
         """Wait until the turn is done: the panel title is back to its idle
@@ -220,7 +225,7 @@ def main():
         return False
 
     # Open the panel and wait for the real link (or the mock).
-    grab(6)  # the file, before the panel opens
+    grab(3)  # the file, before the panel opens
     tmux("send-keys", "-t", SESSION, ":MuseOpen", "Enter")
     time.sleep(2)
     # Verify the panel actually opened before typing anything: if the
@@ -250,9 +255,9 @@ def main():
         type_text(prompt)
         tmux("send-keys", "-t", SESSION, "Enter")
         wait_settled()
-        grab(5)  # hold the finished state a beat
+        grab(2)  # hold the finished state a beat
 
-    grab(8)  # hold the final state
+    grab(4)  # hold the final state
     print(f"{len(frames)} frames captured")
 
     # Render from the raw frames on disk, not the in-memory list, so a
@@ -262,7 +267,7 @@ def main():
         render_frame(path.read_text(encoding="utf-8")).save(
             os.path.join(frames_dir, f"f{i:04d}.png"))
     frames = raw_files
-    fps = max(5.0, min(12.0, len(frames) / TARGET_SECONDS))
+    fps = max(3.0, min(12.0, len(frames) / TARGET_SECONDS))
     subprocess.run(["ffmpeg", "-y", "-v", "error",
                     "-framerate", f"{fps:.2f}",
                     "-i", os.path.join(frames_dir, "f%04d.png"),
