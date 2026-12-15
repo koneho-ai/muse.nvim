@@ -129,7 +129,9 @@ M.COMMAND_SPECS = {
     },
   },
   ["nvim.get_context"] = {
-    description = "Full editor context: cwd, current file + cursor, open buffers, current file content, diagnostics.",
+    description = "Full editor context: cwd, current file + cursor, open buffers, current file content, diagnostics. "
+      .. "Call this first when the user refers to the open file, the current buffer, or 'this file' without naming it — "
+      .. "editor state is never sent with the chat message, so query it here when you need it.",
     required = {},
     optional = {},
   },

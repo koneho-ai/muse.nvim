@@ -253,9 +253,10 @@ function M.ask(text)
       link_turn = turn
       panel.append("muse", "")
       panel.set_mode("thinking", "thinking…")
-      local snap = context.snapshot()
-      local full = context.format(snap) .. "\n\n" .. text
-      link_service:send_chat(full, chat_session_id(), function(result)
+      -- Send only the user's words. Editor context is NOT prepended:
+      -- Muse queries it on demand through the nvim.* commands
+      -- (nvim.get_context, nvim.read_buffer, ...), so the chat stays clean.
+      link_service:send_chat(text, chat_session_id(), function(result)
         vim.schedule(function()
           if not result.ok then
             panel.set_mode("idle", "link error")

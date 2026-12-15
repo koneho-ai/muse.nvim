@@ -55,11 +55,13 @@ What works now (tested headless + live in tmux, Neovim 0.13.0):
   `design/sprite-jolly-terminal-preview.png`.
 - Chat: `You` / `Koneho` messages, streaming-safe (the last assistant
   message is replaced in place, not re-appended)
-- Prompt: type, `<CR>` sends, `q` closes. Every prompt carries editor
-  context: cwd, current file + cursor, open buffers, current file
-  content (truncated to 4000 chars / 80 lines), diagnostics summary.
-  Panel buffers (`muse://…`) are never counted as user buffers, and
-  context always refers to the file you were editing, not the prompt.
+- Prompt: type, `<CR>` sends, `q` closes. Prompts send only your words —
+  no editor context is attached to the message. When Muse needs to know
+  about the editor (current file, buffers, diagnostics), it asks for it
+  through the editor commands below, so the chat stays clean.
+  `:MuseContext` shows the context snapshot on demand. Panel buffers
+  (`muse://…`) are never counted as user buffers, and context always
+  refers to the file you were editing, not the prompt.
 - Editor commands (via the daemon, buffer-only unless you `:w`):
   `list_buffers`, `read_buffer`, `write_buffer` (replace/append),
   `open_file`, `get_cursor`, `set_cursor`, `exec`, `diagnostics`,

@@ -120,9 +120,9 @@ class FakeVm:
                 elif req.path == "/chat/stream":
                     assert req.verb == "POST"
                     body = json.loads(req.body)
-                    # The plugin appends editor context after the
-                    # message (separated by a blank line); accept that.
-                    assert body["message"] == "hi" or body["message"].startswith("hi\n"), (
+                    # The plugin sends only the user's words — no editor
+                    # context is prepended (Muse queries it via nvim.*).
+                    assert body["message"] == "hi", (
                         f"unexpected chat message: {body['message'][:80]!r}")
                     assert body["device_id"] == NODE_ID
                     assert body["output_modality"] == "text"
