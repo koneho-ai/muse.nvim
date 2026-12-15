@@ -103,6 +103,50 @@ Try: `list buffers`, `read the current buffer`,
 `append hello to the current buffer`, `go to line 5`, `diagnostics`,
 `open <path>`.
 
+## Install on backpack (Alan's Fedora machine)
+
+Validated end to end on backpack 2026-12-15 (Fedora 42, distro
+Neovim 0.11.5 — new enough, `vim.uv` and `vim.system` both present, so
+no 0.13.0 download needed): `:MuseOpen` shows the panel with the
+bridge connected, one live message wrote a song into the open buffer
+(buffer-only, never `:w`), and the reply arrived in the panel. The
+bridge daemon runs there in tmux session `muse-bridge` on port 8323;
+on the machine itself the plugin talks to it over plain
+`http://127.0.0.1:8323` — no tunnel proxy involved. The plugin's
+default is the tailnet address (`http://100.100.10.10:8323`, proxy
+added for that host), which is wrong on backpack itself, so set:
+
+```sh
+# on backpack:
+git clone https://github.com/koneho-ai/muse.nvim ~/code/muse.nvim
+mkdir -p ~/.local/share/nvim/site/pack/muse/start
+ln -s ~/code/muse.nvim ~/.local/share/nvim/site/pack/muse/start/muse.nvim
+echo 'export MUSE_BRIDGE_URL=http://127.0.0.1:8323' >> ~/.bashrc
+```
+
+Launch (in a terminal on backpack — a tmux session keeps it alive):
+
+```sh
+tmux new-session -s muse-nvim 'nvim'
+# inside nvim:
+:MuseOpen
+```
+
+Then type in the prompt at the bottom and `<CR>` to send. Panel chats
+go to the dedicated "Neovim panel" side chat, and Muse can write into
+the open buffer (buffer-only unless you `:w`).
+
+If the bridge daemon is ever down (`curl http://127.0.0.1:8323/healthz`
+should return `{"ok": true, ...}`), restart it in its tmux session:
+
+```sh
+tmux new-session -d -s muse-bridge 'cd /home/alan/koneho/muse-bridge && MUSE_BRIDGE_STATE_DIR=/home/alan/koneho/musegadget-state /home/alan/koneho/muse-gadget-linux/.venv/bin/python muse_bridge.py >> /home/alan/koneho/muse-bridge/bridge.log 2>&1'
+```
+
+Do not build the repo-local libcurl (`.deps/`) on backpack — it is only
+for the in-VM link client (`:MuseLinkStart`); bridge mode does not need
+it. And do not run `:MuseLinkStart` on backpack: the bridge is the path.
+
 ## Real Muse link
 
 No Python daemon: the plugin itself is the gadget. It speaks the same
