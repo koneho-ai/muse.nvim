@@ -132,7 +132,7 @@ def main():
                     break
                 time.sleep(0.1)
             assert any("fixture.txt" in l for l in chat), "\n".join(chat)
-            assert any("You" in l for l in chat) and any("Koneho" in l for l in chat)
+            assert any("You" in l for l in chat) and any("Muse" in l for l in chat)
             print("ok: :MuseAsk round-trip lands in the chat window")
             print("\n--- chat buffer ---")
             print("\n".join(chat))

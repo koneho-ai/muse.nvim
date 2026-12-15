@@ -26,7 +26,7 @@ eyes y=24-27 at x=21-24 and 31-34, mouth y=30-31 at x=26-29, feet y=55-58.
 The terminal renderer samples even rows only, so features at least 3-4 art
 pixels tall survive the 2x downscale to 28x15 cells.
 
-The old Koneho v2 sprite is kept as lua/muse/sprite_koneho.lua.
+The old bunny sprite is kept as lua/muse/sprite_bunny.lua.
 """
 import os
 import sys
@@ -255,12 +255,12 @@ def main():
     frames, palette = sample_frames()
     print(f"sampled {len(frames)} frames, {len(palette)} colours")
     named, states = build(frames, palette)
-    # Keep the Koneho v2 sprite as a fallback before overwriting.
+    # Keep the bunny sprite as a fallback before overwriting.
     old = os.path.join(REPO, "lua", "muse", "sprite.lua")
-    keep = os.path.join(REPO, "lua", "muse", "sprite_koneho.lua")
+    keep = os.path.join(REPO, "lua", "muse", "sprite_bunny.lua")
     if not os.path.exists(keep):
         os.rename(old, keep)
-        print("moved Koneho v2 sprite to", keep)
+        print("moved bunny sprite to", keep)
     write_lua(named, states, palette, REPO)
     render_png(named, states, palette, REPO)
 

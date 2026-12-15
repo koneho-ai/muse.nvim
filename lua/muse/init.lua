@@ -3,7 +3,7 @@
 -- Muse directly over the pure-Lua link client (lua/muse/link/ — Noise
 -- handshake, encrypted transport, chat + subscribe, nvim.* executor).
 -- No bridge daemon, no HTTP shim: on a machine with direct internet
--- (backpack) the link is the default path. In this VM the egress proxy
+-- the link is the default path. In this VM the egress proxy
 -- blocks api.muse.ai, so the link cannot connect here — the panel falls
 -- back to the offline mock daemon (:MuseMockStart) instead.
 local panel = require("muse.panel")
@@ -298,8 +298,13 @@ function M.ask(text)
       end)
       return
     end
-    vim.notify("Muse link is still connecting — try again in a moment", vim.log.levels.INFO)
-    return
+    if not mock_job then
+      vim.notify("Muse link is still connecting — try again in a moment", vim.log.levels.INFO)
+      return
+    end
+    -- The mock was explicitly started (:MuseMockStart): fall through to
+    -- the mock path below instead of waiting on a link that may never
+    -- connect (e.g. the VM, where the egress proxy blocks api.muse.ai).
   end
   -- Mock path: POST to the local mock daemon over HTTP.
   panel.set_mode("thinking", "thinking…")

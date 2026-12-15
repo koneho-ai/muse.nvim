@@ -97,9 +97,6 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     saves the pairing on success. It prints nothing. ``on_open`` runs once
     setup is about to open, so the caller can tell the user what to do.
     """
-    # BleServer needs D-Bus, which only a device that pairs has to install.
-    from musegadget.ble_server import BleServer
-
     if config.load_json(config.PAIRING_FILE) and not force:
         return PairResult(PairOutcome.ALREADY_PAIRED)
 
@@ -117,6 +114,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     )
     completed = threading.Event()
     controller: SetupController | None = None
+
+    # BleServer needs D-Bus, which only a device that pairs has to install.
+    # Import it here, after the ALREADY_PAIRED check above, so a machine
+    # that is already paired does not need Bluetooth to say so.
+    from musegadget.ble_server import BleServer
 
     server = BleServer(
         ident.ble_name,

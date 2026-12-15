@@ -67,7 +67,7 @@ local function render_chat()
   if width < 10 then width = 10 end
   local lines = {}
   for _, msg in ipairs(M.messages) do
-    local header = msg.role == "you" and "You" or msg.role == "system" and "—" or "Koneho"
+    local header = msg.role == "you" and "You" or msg.role == "system" and "—" or "Muse"
     lines[#lines + 1] = header
     for _, l in ipairs(wrap(msg.text, width)) do
       lines[#lines + 1] = "  " .. l
@@ -75,11 +75,11 @@ local function render_chat()
     lines[#lines + 1] = ""
   end
   if M.mode == "thinking" then
-    lines[#lines + 1] = "Koneho"
+    lines[#lines + 1] = "Muse"
     lines[#lines + 1] = "  …"
   end
   if #lines == 0 then
-    lines = { "Koneho", "  Hi, I'm in your editor now.", "  Ask me about the file you're on,", "  or tell me to change it.", "" }
+    lines = { "Muse", "  Hi, I'm in your editor now.", "  Ask me about the file you're on,", "  or tell me to change it.", "" }
   end
   set_lines(bufs.chat, lines)
   -- follow the bottom, unless the user scrolled up (keep it simple: always follow on new message)
