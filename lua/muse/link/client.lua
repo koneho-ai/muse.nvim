@@ -45,7 +45,6 @@ local MAX_INBOUND_MESSAGE = 4 * 1024 * 1024
 local MAX_CHAT_EVENT_BYTES = 256 * 1024
 local MAX_STREAM_BUFFER_BYTES = 1024 * 1024
 local MAX_TTS_BUFFER_BYTES = 8 * 1024 * 1024
-local STREAM_CHUNK_BYTES = 16 * 1024
 local MAX_INLINE_REQUEST_BYTES = 64 * 1024
 local REQUEST_CHUNK_BYTES = 16 * 1024
 -- Matches JavaScript's encodeURIComponent, as the firmware does.
@@ -138,13 +137,20 @@ end
 
 -- -- HttpStream --------------------------------------------------------------
 -- One HTTP response carried by the Noise session. The read loop feeds it
--- frames; the consumer gets synchronous on_data callbacks (16 KiB
--- coalesced chunks), on_ready(status, headers) once headers arrive, and
--- on_end / on_error exactly once. Bounded by max_buffer_bytes of total
--- received bytes: the consumer here is synchronous (the read loop calls
--- on_data directly), so there is no pending queue to bound the way the
--- Python HttpStream bounds its deque — the cap applies to the whole
+-- frames; the consumer gets synchronous on_data callbacks (promptly, one
+-- per received frame), on_ready(status, headers) once headers arrive,
+-- and on_end / on_error exactly once. Bounded by max_buffer_bytes of
+-- total received bytes: the consumer here is synchronous (the read loop
+-- calls on_data directly), so there is no pending queue to bound the way
+-- the Python HttpStream bounds its deque — the cap applies to the whole
 -- response instead.
+--
+-- Prompt delivery matters: a chat subscription is a live NDJSON stream
+-- whose events are far smaller than 16 KiB and whose end never comes.
+-- An earlier version coalesced on_data into 16 KiB chunks, which
+-- starved the subscriber — the panel stayed on "thinking…" while the
+-- reply already existed server-side (seen live 2026-12-15; the fake VM
+-- never showed it because it ends the stream, flushing the tail).
 
 local HttpStream = {}
 HttpStream.__index = HttpStream
@@ -244,14 +250,16 @@ function HttpStream:on_frame(frame)
       self:fail("response exceeded buffer budget")
       return false
     end
+    -- Deliver promptly, one callback per frame: the subscriber buffers
+    -- partial lines itself, and holding bytes for full chunks would
+    -- starve a live stream (see the class comment). The tail is still
+    -- flushed by _finish_ok when the stream ends.
     self._pending = self._pending .. data
-    while #self._pending >= STREAM_CHUNK_BYTES do
-      local chunk = self._pending:sub(1, STREAM_CHUNK_BYTES)
-      self._pending = self._pending:sub(STREAM_CHUNK_BYTES + 1)
-      self:_deliver(chunk)
-      if self._finished then
-        return true
-      end
+    local pending = self._pending
+    self._pending = ""
+    self:_deliver(pending)
+    if self._finished then
+      return true
     end
   end
   if ended then

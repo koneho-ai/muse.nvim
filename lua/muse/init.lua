@@ -90,6 +90,14 @@ local function apply_turn_event(ev)
 end
 
 local function on_link_event(event)
+  -- A failed subscription must say so in the panel: without it the next
+  -- ask's replies never arrive and the panel just sits on "thinking…"
+  -- (the turn silently drops non-"event" payloads).
+  if type(event) == "table" and event.type == "error" then
+    panel.append("system", "Muse chat stream error: " .. tostring(event.error or "unknown"))
+    panel.set_mode("idle", "link error")
+    return
+  end
   if not link_turn then
     return -- no ask in flight; events outside a turn are dropped
   end
