@@ -194,6 +194,11 @@ function Service:_run_session(vm, pairing)
     local identity = api.load_identity(self.state_dir)
     if identity and type(identity.node_id) == "string" then
       node_id = identity.node_id
+    elseif identity and type(identity.mac) == "string" then
+      -- identity.json normally holds only the MAC ({"mac": ...}); the
+      -- node id is derived from it, exactly as the SDK's Identity
+      -- does ("homelink-" + the last 6 hex chars, no colons).
+      node_id = api.node_id(identity.mac)
     elseif type(pairing.node_id) == "string" then
       node_id = pairing.node_id
     end
