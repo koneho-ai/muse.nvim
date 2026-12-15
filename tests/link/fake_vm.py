@@ -120,7 +120,7 @@ class FakeVm:
                 elif req.path == "/chat/stream":
                     assert req.verb == "POST"
                     body = json.loads(req.body)
-                    # The bridge daemon appends editor context after the
+                    # The plugin appends editor context after the
                     # message (separated by a blank line); accept that.
                     assert body["message"] == "hi" or body["message"].startswith("hi\n"), (
                         f"unexpected chat message: {body['message'][:80]!r}")

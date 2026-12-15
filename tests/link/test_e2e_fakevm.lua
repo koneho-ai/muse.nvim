@@ -38,6 +38,10 @@ if not port or not report_path then
   print("FAIL setup: set MUSE_FAKEVM_PORT and MUSE_FAKEVM_REPORT")
   os.exit(2)
 end
+-- Side-chat session id, when the runner sets one: the client must pass it
+-- to both subscribe_chat and send_chat (run_e2e.sh sets
+-- FAKEVM_SESSION_ID on the fake VM and MUSE_FAKEVM_SESSION_ID here).
+local fake_session_id = os.getenv("MUSE_FAKEVM_SESSION_ID")
 
 -- A scratch buffer so the VM's nvim.list_buffers invoke has something to find.
 local buf = vim.api.nvim_create_buf(true, false)
@@ -76,7 +80,7 @@ check("registered with the fake VM", registered and session.registered == true,
 -- ack, exercising the turn's pending-before-ack hold.
 local sub_events = 0
 local sub_err = nil
-local sub, sub_serr = session:subscribe_chat(nil, function(event)
+local sub, sub_serr = session:subscribe_chat(fake_session_id, function(event)
   if event.type == "error" then
     sub_err = event.error
     return
@@ -90,7 +94,7 @@ end)
 check("subscribe_chat opens", sub ~= nil, sub_serr)
 
 local ack_result = nil
-session:send_chat("hi", nil, function(result)
+session:send_chat("hi", fake_session_id, function(result)
   ack_result = result
 end)
 local acked = vim.wait(10000, function() return ack_result ~= nil end, 50)
@@ -140,6 +144,12 @@ if report then
     report.invoke_ok == true, vim.inspect(report))
   check("VM verified /chat/stream", report.chat_ok == true, vim.inspect(report))
   check("VM verified /chat/subscribe", report.subscribe_ok == true, vim.inspect(report))
+  if fake_session_id then
+    check("VM verified /chat/stream carried the side-chat session id",
+      report.chat_session_ok == true, vim.inspect(report))
+    check("VM verified /chat/subscribe carried the side-chat session id",
+      report.subscribe_session_ok == true, vim.inspect(report))
+  end
 end
 
 if sub then

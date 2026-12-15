@@ -21,18 +21,20 @@ cursor, run Ex commands, check diagnostics.
 └──────────────────────────┴────────────────────────────────────┘
 ```
 
-## Status: mock by default, real link available
+## Status: real link by default, mock offline fallback
 
-The panel and the editor loop work end-to-end in this VM with a mock
-daemon, and the real Muse link is implemented alongside it in pure Lua
-(`lua/muse/link/`): Noise XX handshake, encrypted transport, control
-stream, chat + subscribe, and the `nvim.*` / `system.*` / `file.*` /
-`device.health` commands Muse can invoke. By default `:MuseAsk` still
-goes to the mock daemon; `:MuseLinkStart` connects to your real Muse
-(see "Real Muse link" below) and `:MuseAsk` then sends over the link
-instead. The plugin talks to a local daemon over HTTP (`POST /say`),
-and the mock daemon answers with a small rule-based agent that drives
-Neovim over msgpack-RPC.
+The panel and the editor loop work end-to-end, and the real Muse link
+is the default path in pure Lua (`lua/muse/link/`): Noise XX
+handshake, encrypted transport, control stream, chat + subscribe, and
+the `nvim.*` / `system.*` / `file.*` / `device.health` commands Muse
+can invoke. On startup (with a UI attached) the plugin connects the
+link in the background, so `:MuseAsk` sends to your real Muse; the
+offline mock daemon (`:MuseMockStart`, `:MuseAsk` then goes to the
+mock) is the fallback when there is no link — for example in this VM,
+whose egress proxy blocks `api.muse.ai` / `hatch.metaaivm.com`, so the
+VM terminal panel is mock-only and real chat happens on backpack (see
+"Install on backpack"). The mock daemon answers with a small
+rule-based agent that drives Neovim over msgpack-RPC.
 
 What works now (tested headless + live in tmux, Neovim 0.13.0):
 
@@ -84,11 +86,13 @@ end }
 -- or: add the repo to 'runtimepath' and call require("muse").setup()
 ```
 
-On startup (with a UI attached) the plugin connects the bridge in the
+On startup (with a UI attached) the plugin connects the link in the
 background, so the panel is live whenever you open it with `:MuseOpen`
 or `:MuseToggle`. Headless runs never auto-connect. Opt out with
-`setup({ auto_bridge = false })` and start it by hand with
-`:MuseBridgeStart`.
+`setup({ auto_link = false })` and start it by hand with
+`:MuseLinkStart`. With no credentials in `~/.muse/` it says so in one
+line instead of connecting; with no network to `api.muse.ai` it fails
+gracefully and the mock (`:MuseMockStart`) still works.
 
 Mock daemon (for now):
 
@@ -105,24 +109,41 @@ Try: `list buffers`, `read the current buffer`,
 
 ## Install on backpack (Alan's Fedora machine)
 
-Validated end to end on backpack 2026-12-15 (Fedora 42, distro
-Neovim 0.11.5 — new enough, `vim.uv` and `vim.system` both present, so
-no 0.13.0 download needed): `:MuseOpen` shows the panel with the
-bridge connected, one live message wrote a song into the open buffer
-(buffer-only, never `:w`), and the reply arrived in the panel. The
-bridge daemon runs there in tmux session `muse-bridge` on port 8323;
-on the machine itself the plugin talks to it over plain
-`http://127.0.0.1:8323` — no tunnel proxy involved. The plugin's
-default is the tailnet address (`http://100.100.10.10:8323`, proxy
-added for that host), which is wrong on backpack itself, so set:
+Validated end to end on backpack 2026-12-15 (Fedora 42): plain `nvim`
+opens the panel with the link connected, one live message wrote a song
+into the open buffer (buffer-only, never `:w`), and the reply arrived
+in the panel and in the "Neovim panel" side chat. No bridge daemon —
+the plugin talks to Muse directly over the pure-Lua link client.
 
 ```sh
 # on backpack:
+# Neovim 0.13.0, user-local (the distro 0.11.5 stays installed; the
+# ~/.local/bin symlink shadows it — ~/.local/bin is already on PATH):
+curl -sL -o /tmp/nvim-linux-x86_64.tar.gz \
+  https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz
+tar xzf /tmp/nvim-linux-x86_64.tar.gz -C /tmp
+rm -rf ~/.local/nvim && mv /tmp/nvim-linux-x86_64 ~/.local/nvim
+ln -sf ~/.local/nvim/bin/nvim ~/.local/bin/nvim
+nvim --version  # NVIM v0.13.0
+
 git clone https://github.com/koneho-ai/muse.nvim ~/code/muse.nvim
 mkdir -p ~/.local/share/nvim/site/pack/muse/start
 ln -s ~/code/muse.nvim ~/.local/share/nvim/site/pack/muse/start/muse.nvim
-echo 'export MUSE_BRIDGE_URL=http://127.0.0.1:8323' >> ~/.bashrc
+# route panel chats to the dedicated "Neovim panel" side chat:
+echo 'export MUSE_SESSION_ID=e48b7997-ba5f-420b-80c3-bb4f5b04e733' >> ~/.bashrc
 ```
+
+Credentials live in `~/.muse/` (`pairing.json`, `identity.json`,
+`sdk_token`, dir 0700 / files 0600), exactly as the SDK lays them
+out; the plugin never prints token values. If they are not there yet,
+pair once on backpack with `musegadget pair` (BLE pairing via the
+phone app — Python-only, see "Real Muse link"), then restart the link.
+
+Backpack's system libcurl (8.11.1) already has working WebSocket
+support (`curl -V` lists `ws`/`wss`, verified by `test_ws.lua`), so no
+repo-local `.deps/curl` build is needed there. The `.deps/` build
+(`tools/build-libcurl-ws.sh`) is only for this VM, whose system
+libcurl was built without WebSocket support.
 
 Launch (in a terminal on backpack — a tmux session keeps it alive):
 
@@ -136,16 +157,12 @@ Then type in the prompt at the bottom and `<CR>` to send. Panel chats
 go to the dedicated "Neovim panel" side chat, and Muse can write into
 the open buffer (buffer-only unless you `:w`).
 
-If the bridge daemon is ever down (`curl http://127.0.0.1:8323/healthz`
-should return `{"ok": true, ...}`), restart it in its tmux session:
-
-```sh
-tmux new-session -d -s muse-bridge 'cd /home/alan/koneho/muse-bridge && MUSE_BRIDGE_STATE_DIR=/home/alan/koneho/musegadget-state /home/alan/koneho/muse-gadget-linux/.venv/bin/python muse_bridge.py >> /home/alan/koneho/muse-bridge/bridge.log 2>&1'
-```
-
-Do not build the repo-local libcurl (`.deps/`) on backpack — it is only
-for the in-VM link client (`:MuseLinkStart`); bridge mode does not need
-it. And do not run `:MuseLinkStart` on backpack: the bridge is the path.
+> Consequence of removing the bridge: the VM terminal panel can only
+> use the mock (`:MuseMockStart`). The VM egress proxy blocks
+> `api.muse.ai` and `hatch.metaaivm.com`, so the link cannot connect
+> from this VM — it fails gracefully with one line, and real chat
+> happens on backpack. There is no workaround kept alive for the VM
+> path; do not re-add one.
 
 ## Real Muse link
 
@@ -178,109 +195,38 @@ host with `mpv`/`afplay` when that lands.
 
 Files: `lua/muse/link/` — `crypto.lua`, `noise.lua`, `proto.lua`,
 `envelope.lua`, `framing.lua`, `transport.lua` (Noise + framing layers),
-`ws.lua` (WebSocket over libcurl FFI — the system libcurl has no
-WebSocket support, so it loads the repo-local build at
-`.deps/curl/`, built by `tools/build-libcurl-ws.sh`), `api.lua`
+`ws.lua` (WebSocket over libcurl FFI — the system libcurl on some
+machines has no WebSocket support, so it loads the repo-local build at
+`.deps/curl/` when present, built by `tools/build-libcurl-ws.sh`;
+backpack's system libcurl already supports `ws`/`wss`), `api.lua`
 (fetch_vms / token refresh / state files), `turn.lua` (one request
 followed through the chat events), `executor.lua` (the commands),
 `client.lua` (LinkSession), `service.lua` (reconnect/backoff loop).
 Tests: `tests/link/test_turn.lua`, `tests/link/test_executor.lua`,
 `tests/link/test_e2e_fakevm.lua` + `tests/link/fake_vm.py` (full
 encrypted round-trip against a socket-based Python fake VM;
-`tests/link/run_e2e.sh`).
-
-## Bridge via backpack
-
-The in-VM link above cannot reach the real Muse from a VM whose
-egress proxy blocks `api.muse.ai` (this VM: the proxy answers 403 to
-CONNECT, direct egress fails — the Python SDK fails identically, so it
-is a network rule, not a code bug). The bridge runs the link where
-the internet is open — backpack — and the plugin here talks to it over
-the tailnet. Backpack cannot initiate connections into this VM, so all
-traffic is VM-initiated.
-
-Architecture:
-
-```
-Neovim (this VM) --HTTP via tailnet tunnel proxy--> bridge daemon (backpack :8323)
-                                                      --Noise--> real Muse
-```
-
-The daemon (`bridge/muse_bridge.py`, Python, stdlib + `musegadget`)
-runs the SDK `Service` with an executor that registers ONLY the 9
-`nvim.*` commands — no `system.run`, `file.read`, `file.write`, or
-`device.health`, so Muse gets no shell or filesystem on backpack.
-When Muse invokes an `nvim.*` command, the daemon queues it and
-blocks until the plugin returns a result. The plugin long-polls the
-queue, executes through the same `executor.lua` dispatch (buffer-only
-writes, shell blocked), and posts results back. `/say` sends a chat
-message through the link and waits for the turn to settle (SDK
-`MuseTurn`), returning the reply text plus the invokes completed
-during the turn.
-
-```vim
-:MuseBridgeStart  " connect via backpack (plugin polls the invoke queue)
-:MuseBridgeStop   " disconnect
-```
-
-Start the daemon on backpack first (tmux `muse-bridge`, credentials
-already in `/home/alan/koneho/musegadget-state/`):
-
-```sh
-cd /home/alan/koneho/muse-bridge
-MUSE_BRIDGE_STATE_DIR=/home/alan/koneho/musegadget-state \
-  /home/alan/koneho/muse-gadget-linux/.venv/bin/python muse_bridge.py \
-  >> /home/alan/koneho/muse-bridge/bridge.log 2>&1
-```
-
-Check it with `curl --proxy <tunnel proxy> http://100.100.10.10:8323/healthz`
-(`{"mode": "bridge", "registered": true, "nvim_attached": true}` once
-the plugin is polling). The tunnel proxy is `http://hatch-egress-proxy:3130`
-— the :3130 tunnel proxy needs no credentials, only the host. The plugin
-resolves it as `MUSE_TUNNEL_PROXY` override, else the host of `HTTPS_PROXY`,
-else the `hatch-egress-proxy` fallback (the terminal shell carries no proxy
-env vars at all, so the fallback is what makes the panel work there); any
-userinfo is always stripped and the value is never logged.
-
-`bridge_status()` means reachable, not just started: `off` / `connecting` /
-`on` / `unreachable`. `:MuseBridgeStart` verifies `/healthz` from the shell
-first (retrying briefly while the daemon starts up) and only then reports
-`on`; if the daemon is down the status is `unreachable`, the panel says so,
-and a failed send names the cause ("No route to the bridge daemon …")
-instead of a bare "No daemon". The invoke poller marks the bridge down
-after a few consecutive failed polls and recovers on its own when the
-daemon comes back.
-
-One live identity: never run the in-VM link (`:MuseLinkStart`) and
-the bridge at the same time — each refuses to start while the other
-runs, and only one instance of the gadget identity may ever be connected.
-The VM copy of the credentials (`~/.muse/`) stays dormant while the
-bridge runs.
-
-Tests: `tests/bridge/` — stub-bridge unit suite
-(`tests/bridge/run_bridge_tests.sh`) and the joint end-to-end
-(`tests/bridge/run_e2e.sh`: plugin ↔ daemon ↔ fake VM, register +
-invoke + chat + subscribe, all green).
+`tests/link/run_e2e.sh` — it also asserts the side-chat session id is
+passed to both `send_chat` and `subscribe_chat`).
 
 ### Side-chat routing
 
-Panel chats go to a dedicated side chat, never the main chat. The
-daemon reads the target chat id at startup from
-`MUSE_BRIDGE_SESSION_ID` (wins) or `session.json` next to
-`muse_bridge.py` (`{"session_id": "<chat id>"}` or a bare id); no
-value means the main chat, as before. It passes the id to
-`send_chat` and `subscribe_chat`, and the turn adopts the canonical
-session id from the acknowledgement — never preset it on the turn,
-or the reply events get filtered out when the two differ (seen live
-in the web gadget's `VoiceBridge`). The subscription is scoped to
-that chat: an unfiltered one streams the main chat and starves the
-turn. `/healthz` reports `"side_chat": true` when one is configured.
-To change the chat: edit `session.json` (or the env var) on backpack
-and restart the `muse-bridge` tmux session.
+Panel chats go to a dedicated side chat, never the main chat, when
+`MUSE_SESSION_ID` is set (on backpack: the "Neovim panel" chat id in
+`~/.bashrc`). The plugin passes the id to `send_chat` and
+`subscribe_chat`, and the turn adopts the canonical session id from
+the acknowledgement — never preset it on the turn, or the reply events
+get filtered out when the two differ (seen live in the web gadget's
+`VoiceBridge`). The subscription is scoped to that chat: an unfiltered
+one streams the main chat and starves the turn. No value means the main
+chat, as before. To change the chat: edit the env var and restart nvim.
+Only one instance of the gadget identity may ever be connected at once:
+the VM copy of the credentials (`~/.muse/`) stays dormant — the VM
+panel is mock-only (see "Install on backpack").
 
 ## Files
 
-- `lua/muse/init.lua` — setup, commands, sending prompts (`POST /say`)
+- `lua/muse/init.lua` — setup, commands, sending prompts (link by
+  default, mock daemon over HTTP `POST /say` as fallback)
 - `lua/muse/panel.lua` — the three-window layout, chat rendering, avatar timer
 - `lua/muse/avatar.lua` — sprite → half-block renderer
 - `lua/muse/sprite.lua` — Koneho sprite, generated from
@@ -298,10 +244,5 @@ and restart the `muse-bridge` tmux session.
   (`python3 -m venv .venv && .venv/bin/pip install pynvim && .venv/bin/python tests/test_panel.py`)
 - `tests/link/` — link-layer tests: crypto/noise/proto/transport/ws/api
   (`tests/link/run_tests.sh`), turn + executor unit tests, and the
-  fake-VM end-to-end test (`tests/link/run_e2e.sh`)
-- `bridge/muse_bridge.py` — backpack bridge daemon: SDK Service with an
-  nvim-only executor + HTTP shim on :8323 (`/healthz`, `/say`,
-  `/invoke-queue`, `/invoke-result`); see "Bridge via backpack"
-- `tests/bridge/` — bridge tests: stub-bridge suite
-  (`tests/bridge/run_bridge_tests.sh`) and the joint end-to-end
-  (`tests/bridge/run_e2e.sh`)
+  fake-VM end-to-end test (`tests/link/run_e2e.sh`, with side-chat
+  session-id checks)

@@ -13,6 +13,9 @@ SDK_SRC="$HOME/workspace/gadgets/muse-gadget-sdk/linux/src"
 TMPDIR=$(mktemp -d)
 REPORT="$TMPDIR/report.json"
 echo '{"register_ok":false,"invoke_ok":false,"chat_ok":false,"subscribe_ok":false}' > "$REPORT"
+# Side-chat session id, asserted by the fake VM on both chat endpoints and
+# passed by the client to send_chat/subscribe_chat (see below).
+FAKEVM_SESSION_ID=test-side-chat-e2e \
 PYTHONPATH="$SDK_SRC" "$PY" tests/link/fake_vm.py --report "$REPORT" > /tmp/muse_fakevm.port 2>/tmp/muse_fakevm.err &
 VM_PID=$!
 trap 'kill $VM_PID 2>/dev/null || true; rm -rf "$TMPDIR"' EXIT
@@ -24,6 +27,10 @@ if ! kill -0 $VM_PID 2>/dev/null; then
 fi
 
 echo "== e2e fake VM =="
+# Side-chat session id: the client must pass it to send_chat and
+# subscribe_chat, and the fake VM asserts it on both endpoints.
+FAKEVM_SESSION_ID=test-side-chat-e2e \
+MUSE_FAKEVM_SESSION_ID=test-side-chat-e2e \
 MUSE_FAKEVM_PORT=$(cat /tmp/muse_fakevm.port) \
 MUSE_FAKEVM_REPORT="$REPORT" \
   timeout 60 "$NVIM" --headless -u NONE --noplugin \
