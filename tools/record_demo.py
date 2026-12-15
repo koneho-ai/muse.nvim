@@ -2,15 +2,16 @@
 """Record a ~1 minute demo of the Muse panel driving Neovim, save as MP4.
 
 Drives a real tmux + Neovim session the way a user drives it: opens the
-panel, types three prompts char-by-char, and captures the pane (with ANSI
-colours) while Muse answers. The prompts show the arc that makes the
-panel worth it:
+panel, types each prompt at ~150 wpm, and captures the pane (with ANSI
+colours) while Muse answers. The arc is the full agent loop, not a
+toy: write a complete game from a one-line spec, iterate on it
+(play-again, guess counter, difficulty), rename the main function
+everywhere, split the window and open a new file there, write into
+that buffer, save both files to disk, and list buffers.
 
-  1. "what does this function do?" — Muse reads the open file on demand.
-  2. "add a docstring and make it return 0 for an empty list" — Muse
-     edits the buffer (buffer-only, never :w).
-  3. "rename total to average everywhere in this file" — Muse runs an
-     arbitrary editor command (:%s) in the editor window.
+Playback is real-time (5 fps, one frame per ~0.2 s of capture). Never
+slow the fps to stretch the video to a target length — the session
+then plays in slow motion and the replies crawl.
 
 Usage: python3 tools/record_demo.py [output.mp4]
   --demo-file PATH   file to open (default: a fresh /tmp/muse-demo/average.py)
@@ -59,25 +60,19 @@ FONT_BOLD = _find_font(bold=True) or FONT
 TMUX = ["tmux", "-L", "muse-demo"]
 SESSION = "demo"
 
-DEMO_FILE_DEFAULT = "/tmp/muse-demo/cart.py"
-DEMO_SOURCE = '''def total_above(prices, threshold):
-    total = 0
-    for i in range(len(prices) - 1):
-        if prices[i] > threshold:
-            total += prices[i]
-    return total
-
-
-print(total_above([5, 15, 25], 10))
+DEMO_FILE_DEFAULT = "/tmp/muse-demo/game.py"
+DEMO_SOURCE = '''# Number guessing game: the computer picks a number, the player guesses.
 '''
 
 PROMPTS = [
-    "it prints 15 but should print 40. find the bug",
-    "fix it and add a test at the bottom that proves it",
-    "rename total_above to sum_above everywhere in this file",
-    "add a test case for an empty list at the bottom",
-    "add a count_above function that returns how many prices are above the threshold, with a test",
-    "what's the time complexity of sum_above?",
+    "write the complete number guessing game in this buffer",
+    "add a play-again loop and a guess counter",
+    "add a difficulty setting, easy 1-50 and hard 1-200, as a function argument with a default",
+    "rename the main function to play_game everywhere in this file",
+    "split the window vertically and open a new file called notes.txt there",
+    "write a one-line summary of the game in the new buffer",
+    "save both files",
+    "list buffers",
 ]
 
 TARGET_SECONDS = 60
@@ -101,7 +96,9 @@ def render_frame(ansi_text):
     grid = [parse_ansi(l) for l in raw_lines]
     cols = max((len(r) for r in grid), default=0)
     rows = len(grid)
-    size, cw, ch = 16, 10, 20
+    # Big glyphs, no downscale: the old 16 px font squeezed to 960 wide
+    # was blurry and hard to read (6 px per character column).
+    size, cw, ch = 20, 12, 25
     img = Image.new("RGB", (cols * cw + 16, rows * ch + 16), (17, 17, 17))
     draw = ImageDraw.Draw(img)
     font = ImageFont.truetype(FONT, size) if FONT else ImageFont.load_default()
@@ -114,8 +111,7 @@ def render_frame(ansi_text):
                 draw.rectangle([px, py, px + cw, py + ch], fill=bg)
             if c != " ":
                 draw.text((px, py + 1), c, font=font_b if bold else font, fill=fg)
-    # Downscale for chat: 1616 -> 960 wide.
-    return img.resize((960, 645))
+    return img
 
 
 LOCK_FILE = "/tmp/muse-demo-record.pid"
@@ -150,11 +146,16 @@ def main():
     # with nvim running leaves .swp/.swo files in the swap dir (NOT next
     # to the file), and the next nvim shows E325 ATTENTION, which eats
     # the :MuseOpen keystrokes and types the prompt into the buffer.
+    # Match the whole demo dir, not just the one file: the demo also
+    # creates notes.txt in a split, which leaves its own swap behind.
     swap_dir = os.path.expanduser("~/.local/state/nvim/swap")
-    marker = demo_file.replace("/", "%")
     for name in os.listdir(swap_dir) if os.path.isdir(swap_dir) else []:
-        if marker in name:
+        if "muse-demo" in name:
             os.unlink(os.path.join(swap_dir, name))
+    # The demo also writes notes.txt (split buffer); start from scratch.
+    notes = os.path.join(os.path.dirname(demo_file), "notes.txt")
+    if os.path.exists(notes):
+        os.unlink(notes)
     with open(demo_file, "w", encoding="utf-8") as f:
         f.write(DEMO_SOURCE)
 
@@ -167,10 +168,13 @@ def main():
     os.makedirs(raw_dir)
 
     env = dict(os.environ, TERM="xterm-256color")
+    # Run nvim with the demo dir as cwd, so files the demo creates
+    # (notes.txt in the split) land in the scratch dir, not the repo.
+    demo_dir = os.path.dirname(demo_file)
     subprocess.Popen([
         "tmux", "-L", "muse-demo", "new-session", "-d", "-s", SESSION,
-        "-x", "160", "-y", "50",
-        f"TERM=xterm-256color nvim {demo_file}",
+        "-x", "136", "-y", "44",
+        f"TERM=xterm-256color sh -c 'cd {demo_dir} && nvim {demo_file}'",
     ], env=env)
     time.sleep(5)
 
@@ -190,11 +194,17 @@ def main():
             time.sleep(delay)
 
     def type_text(text):
-        # Paste the whole prompt at once: char-by-char typing eats most
-        # of the video watching characters appear one by one.
-        tmux("send-keys", "-t", SESSION, "--", text)
+        # Keep the typing effect, at ~150 wpm (~15 chars/s): one char at
+        # a time, a frame every third char. Capturing after every char
+        # would dominate the cost (capture takes ~50 ms) and drag the
+        # visible rate down to a crawl; pasting the whole prompt at once
+        # kills the effect entirely.
+        for i, ch in enumerate(text):
+            tmux("send-keys", "-t", SESSION, ch)
+            if i % 3 == 2:
+                keep(capture())
+            time.sleep(0.05)
         keep(capture())
-        time.sleep(0.3)
 
     def wait_settled(timeout=TURN_TIMEOUT_S, min_wait=5):
         """Wait until the turn is done: the panel title is back to its idle
@@ -220,7 +230,7 @@ def main():
             else:
                 still_since = None
             last_sig = sig
-            time.sleep(0.5)
+            time.sleep(0.2)
         print("turn did not settle in time; continuing anyway")
         return False
 
@@ -255,9 +265,9 @@ def main():
         type_text(prompt)
         tmux("send-keys", "-t", SESSION, "Enter")
         wait_settled()
-        grab(2)  # hold the finished state a beat
+        grab(5)  # hold the finished state a beat
 
-    grab(4)  # hold the final state
+    grab(10)  # hold the final state
     print(f"{len(frames)} frames captured")
 
     # Render from the raw frames on disk, not the in-memory list, so a
@@ -267,11 +277,15 @@ def main():
         render_frame(path.read_text(encoding="utf-8")).save(
             os.path.join(frames_dir, f"f{i:04d}.png"))
     frames = raw_files
-    fps = max(3.0, min(12.0, len(frames) / TARGET_SECONDS))
+    # Real-time playback: every frame is ~0.2 s apart (uniform capture),
+    # so 5 fps plays the session back at true speed. Do NOT stretch the
+    # fps to hit a target duration — that plays the whole session in
+    # slow motion and makes the replies crawl (seen live at 0.43x).
+    fps = 5.0
     subprocess.run(["ffmpeg", "-y", "-v", "error",
                     "-framerate", f"{fps:.2f}",
                     "-i", os.path.join(frames_dir, "f%04d.png"),
-                    "-vf", "scale=960:-2", "-pix_fmt", "yuv420p",
+                    "-vf", "scale=1440:-2", "-pix_fmt", "yuv420p",
                     "-movflags", "+faststart", args.out], check=True)
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
                         "format=duration", "-of", "csv=p=0", args.out],
