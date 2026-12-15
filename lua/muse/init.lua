@@ -65,6 +65,9 @@ local link_complete_timer = nil
 local bridge_active = false
 local bridge_url = nil
 local bridge_poll_timer = nil
+local bridge_reachable = nil -- nil: unknown/checking, true/false: last known
+local bridge_poll_failures = 0
+local BRIDGE_POLL_DOWN_AFTER = 3
 
 local DEFAULT_BRIDGE_URL = "http://100.100.10.10:8323"
 
@@ -76,21 +79,54 @@ local function default_bridge_url()
   return DEFAULT_BRIDGE_URL
 end
 
+-- Tunnel proxy for reaching the tailnet bridge daemon. The terminal
+-- shell (and the artifact server behind it) carries NO proxy env vars,
+-- so deriving the proxy from HTTPS_PROXY alone silently left the plugin
+-- with no route to backpack — every /say failed with "No daemon".
+-- The tunnel proxy at port 3130 needs NO credentials (only the host
+-- matters), and the egress host is the stable internal name
+-- hatch-egress-proxy. Resolution order: MUSE_TUNNEL_PROXY override,
+-- then the host of HTTPS_PROXY, then the hatch-egress-proxy fallback;
+-- always port 3130, userinfo always stripped. The proxy value is NEVER
+-- logged — only the words "via tunnel proxy" may appear in a log line,
+-- never the value.
+local TUNNEL_PROXY_PORT = 3130
+local TUNNEL_PROXY_HOST_FALLBACK = "hatch-egress-proxy"
+
+local function strip_userinfo(authority)
+  return (authority:gsub("^[^@/]*@", ""))
+end
+
+local function tunnel_proxy()
+  local override = os.getenv("MUSE_TUNNEL_PROXY") or ""
+  if override ~= "" then
+    override = strip_userinfo(override:gsub("^https?://", "")):match("^[^/]+") or ""
+    if override ~= "" then
+      if override:find(":", 1, true) then
+        return "http://" .. override
+      end
+      return "http://" .. override .. ":" .. TUNNEL_PROXY_PORT
+    end
+  end
+  local https_proxy = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy") or ""
+  if https_proxy ~= "" then
+    local host = strip_userinfo(https_proxy:gsub("^https?://", "")):match("^[^/:]+") or ""
+    if host ~= "" then
+      return "http://" .. host .. ":" .. TUNNEL_PROXY_PORT
+    end
+  end
+  return "http://" .. TUNNEL_PROXY_HOST_FALLBACK .. ":" .. TUNNEL_PROXY_PORT
+end
+
 -- Build a curl argv for a bridge request. Adds --proxy <tunnel proxy>
 -- only when the target host is the tailnet IP; localhost targets (tests)
--- get no proxy. The proxy value is derived from HTTPS_PROXY as
--- ${HTTPS_PROXY%:*}:3130 and is NEVER logged — only the words
--- "via tunnel proxy" may appear in a log line, never the value.
+-- get no proxy.
 local function bridge_curl_args(method, url, body, timeout_s)
   local args = { "curl", "-s", "-m", tostring(timeout_s or 30) }
   local host = url:match("^https?://([^:/]+)")
   if host == "100.100.10.10" then
-    local https_proxy = os.getenv("HTTPS_PROXY") or ""
-    if https_proxy ~= "" then
-      local proxy = https_proxy:gsub(":[^:]*$", "") .. ":3130"
-      args[#args + 1] = "--proxy"
-      args[#args + 1] = proxy
-    end
+    args[#args + 1] = "--proxy"
+    args[#args + 1] = tunnel_proxy()
   end
   if method == "POST" then
     args[#args + 1] = "-X"
@@ -186,6 +222,31 @@ local function bridge_handle_invokes(invokes)
   next_invoke()
 end
 
+-- Poll outcome bookkeeping: after a few consecutive failures the
+-- bridge is marked down (status "unreachable", panel mode updated)
+-- instead of silently retrying forever. It keeps a slow retry so it
+-- recovers on its own when the daemon comes back.
+local function bridge_note_poll_failure()
+  bridge_poll_failures = bridge_poll_failures + 1
+  if bridge_poll_failures >= BRIDGE_POLL_DOWN_AFTER and bridge_reachable ~= false then
+    bridge_reachable = false
+    panel.set_mode("idle", "bridge unreachable")
+  end
+  if bridge_reachable == false then
+    bridge_schedule_poll(10000)
+  else
+    bridge_schedule_poll(2000)
+  end
+end
+
+local function bridge_note_poll_success()
+  bridge_poll_failures = 0
+  if bridge_reachable == false then
+    bridge_reachable = true
+    panel.set_mode("idle", "bridge connected")
+  end
+end
+
 bridge_poll_once = function()
   if not bridge_active then
     return
@@ -198,14 +259,15 @@ bridge_poll_once = function()
           return
         end
         if result.code ~= 0 then
-          bridge_schedule_poll(2000)
+          bridge_note_poll_failure()
           return
         end
         local ok, data = pcall(vim.json.decode, result.stdout or "")
         if not ok or type(data) ~= "table" or type(data.invokes) ~= "table" then
-          bridge_schedule_poll(2000)
+          bridge_note_poll_failure()
           return
         end
+        bridge_note_poll_success()
         if #data.invokes == 0 then
           bridge_schedule_poll(1000)
           return
@@ -358,6 +420,8 @@ function M.stop_link()
   panel.set_mode("idle", "not connected")
 end
 
+local bridge_check_health -- forward declaration (defined below start_bridge)
+
 function M.start_bridge()
   if bridge_active then
     vim.notify("Muse bridge already running", vim.log.levels.INFO)
@@ -369,13 +433,64 @@ function M.start_bridge()
   end
   bridge_url = default_bridge_url()
   bridge_active = true
-  panel.set_mode("idle", "bridge connected")
-  bridge_schedule_poll(0)
-  vim.notify("Muse bridge started (via backpack)", vim.log.levels.INFO)
+  bridge_reachable = nil
+  bridge_poll_failures = 0
+  panel.set_mode("idle", "connecting to bridge…")
+  -- Verify the daemon is actually reachable from THIS shell before
+  -- claiming to be connected: with no tunnel proxy the panel used to
+  -- say "bridge connected" while every /say failed with "No daemon".
+  bridge_check_health(1)
+end
+
+-- Healthz probe with a short retry loop: the daemon may still be
+-- starting (backpack bridge restarting, e2e daemon not up yet), so a
+-- single failed probe must not declare it unreachable. Only after the
+-- window is exhausted is the bridge marked down — and the slow poller
+-- keeps retrying so it still recovers on its own.
+local BRIDGE_HEALTHZ_RETRIES = 15
+local BRIDGE_HEALTHZ_RETRY_MS = 2000
+
+bridge_check_health = function(attempt)
+  if not bridge_active then
+    return
+  end
+  vim.system(bridge_curl_args("GET", bridge_url .. "/healthz", nil, 5), { text = true },
+    function(result)
+      vim.schedule(function()
+        if not bridge_active then
+          return
+        end
+        if result.code == 0 then
+          local ok, data = pcall(vim.json.decode, result.stdout or "")
+          if ok and type(data) == "table" and data.ok then
+            bridge_reachable = true
+            panel.set_mode("idle", "bridge connected")
+            vim.notify("Muse bridge started (via backpack)", vim.log.levels.INFO)
+            bridge_schedule_poll(0)
+            return
+          end
+        end
+        if attempt < BRIDGE_HEALTHZ_RETRIES then
+          vim.defer_fn(function() bridge_check_health(attempt + 1) end, BRIDGE_HEALTHZ_RETRY_MS)
+          return
+        end
+        bridge_reachable = false
+        panel.set_mode("idle", "bridge unreachable")
+        vim.notify("Muse bridge not reachable at " .. bridge_url
+          .. " — no route to the bridge daemon from this shell. "
+          .. "Start the daemon on backpack, then :MuseBridgeStart again.",
+          vim.log.levels.ERROR)
+        -- Keep a slow retry so it recovers on its own when the daemon
+        -- comes back; the poller flips the status back to "on".
+        bridge_schedule_poll(10000)
+      end)
+    end)
 end
 
 function M.stop_bridge()
   bridge_active = false
+  bridge_reachable = nil
+  bridge_poll_failures = 0
   bridge_url = nil
   if bridge_poll_timer then
     bridge_poll_timer:stop()
@@ -386,9 +501,19 @@ function M.stop_bridge()
   vim.notify("Muse bridge stopped", vim.log.levels.INFO)
 end
 
--- For tests / status checks.
+-- For tests / status checks. "on" means the daemon answered /healthz
+-- from this shell — not just that the poller was started.
 function M.bridge_status()
-  return bridge_active and "on" or "off"
+  if not bridge_active then
+    return "off"
+  end
+  if bridge_reachable == true then
+    return "on"
+  end
+  if bridge_reachable == false then
+    return "unreachable"
+  end
+  return "connecting"
 end
 
 -- For tests / status checks.
@@ -464,8 +589,15 @@ function M.ask(text)
       end
       if result.code ~= 0 then
         panel.set_mode("idle", "daemon unreachable")
-        panel.append("system", "No daemon at " .. say_base
-          .. " — run :MuseMockStart (mock) or start the real daemon, then send again.")
+        if via_bridge then
+          bridge_reachable = false
+          panel.append("system", "No route to the bridge daemon at " .. say_base
+            .. " — this shell can't reach backpack. Check the bridge daemon is running "
+            .. "and the tunnel proxy is up, or run :MuseMockStart for the offline mock, then send again.")
+        else
+          panel.append("system", "No daemon at " .. say_base
+            .. " — run :MuseMockStart (mock) or start the real daemon, then send again.")
+        end
         return
       end
       local ok, data = pcall(vim.json.decode, result.stdout or "")
@@ -627,5 +759,9 @@ end
 
 M.panel = panel
 M.context = context
+
+-- Test-only hook: pure helpers for the bridge-mode tests (proxy
+-- resolution is environment-dependent and must be asserted directly).
+M._test = { bridge_curl_args = bridge_curl_args, tunnel_proxy = tunnel_proxy }
 
 return M

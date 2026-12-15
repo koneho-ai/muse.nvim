@@ -235,8 +235,21 @@ MUSE_BRIDGE_STATE_DIR=/home/alan/koneho/musegadget-state \
 
 Check it with `curl --proxy <tunnel proxy> http://100.100.10.10:8323/healthz`
 (`{"mode": "bridge", "registered": true, "nvim_attached": true}` once
-the plugin is polling). The plugin derives the tunnel proxy from
-`HTTPS_PROXY` as `${HTTPS_PROXY%:*}:3130` and never logs its value.
+the plugin is polling). The tunnel proxy is `http://hatch-egress-proxy:3130`
+— the :3130 tunnel proxy needs no credentials, only the host. The plugin
+resolves it as `MUSE_TUNNEL_PROXY` override, else the host of `HTTPS_PROXY`,
+else the `hatch-egress-proxy` fallback (the terminal shell carries no proxy
+env vars at all, so the fallback is what makes the panel work there); any
+userinfo is always stripped and the value is never logged.
+
+`bridge_status()` means reachable, not just started: `off` / `connecting` /
+`on` / `unreachable`. `:MuseBridgeStart` verifies `/healthz` from the shell
+first (retrying briefly while the daemon starts up) and only then reports
+`on`; if the daemon is down the status is `unreachable`, the panel says so,
+and a failed send names the cause ("No route to the bridge daemon …")
+instead of a bare "No daemon". The invoke poller marks the bridge down
+after a few consecutive failed polls and recovers on its own when the
+daemon comes back.
 
 One live identity: never run the in-VM link (`:MuseLinkStart`) and
 the bridge at the same time — each refuses to start while the other

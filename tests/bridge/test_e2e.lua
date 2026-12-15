@@ -39,8 +39,10 @@ vim.api.nvim_set_current_buf(buf)
 
 local muse = require("muse")
 muse.start_bridge()
-local on = vim.wait(10000, function() return muse.bridge_status() == "on" end, 100)
-check("bridge mode on", on)
+-- The daemon does not exist yet (the runner starts it after READY), so
+-- "on" cannot be true here; signal readiness at once and check the
+-- status only after GO, when the daemon is registered. The healthz
+-- retry loop bridges the gap so the poller is waiting by then.
 write_file(ready_path, "ready\n")
 
 -- Wait for the runner to signal that the daemon is registered.
@@ -53,6 +55,9 @@ if not go then
   write_file(result_path, vim.json.encode({ failures = failures, reply = nil }))
   os.exit(1)
 end
+
+local on = vim.wait(30000, function() return muse.bridge_status() == "on" end, 100)
+check("bridge mode on", on)
 
 muse.ask("hi")
 local panel = require("muse.panel")
