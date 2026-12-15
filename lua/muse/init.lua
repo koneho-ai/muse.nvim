@@ -8,6 +8,11 @@ local context = require("muse.context")
 
 local M = {}
 
+-- vim.uv exists since 0.10; vim.loop is the older name for the same
+-- bindings. Prefer uv, fall back to loop, so an old Neovim degrades
+-- instead of crashing on a nil index (see the version guard in setup()).
+local uv = vim.uv or vim.loop
+
 M.config = {
   width = 48,
   daemon_url = "http://127.0.0.1:8322",
@@ -115,7 +120,7 @@ local function bridge_schedule_poll(delay_ms)
     bridge_poll_timer:close()
     bridge_poll_timer = nil
   end
-  bridge_poll_timer = vim.uv.new_timer()
+  bridge_poll_timer = uv.new_timer()
   bridge_poll_timer:start(delay_ms, 0, vim.schedule_wrap(function()
     bridge_poll_timer = nil
     bridge_poll_once()
@@ -249,7 +254,7 @@ local function watch_turn_complete()
     link_complete_timer:close()
     link_complete_timer = nil
   end
-  link_complete_timer = vim.uv.new_timer()
+  link_complete_timer = uv.new_timer()
   link_complete_timer:start(250, 250, vim.schedule_wrap(function()
     if not link_turn then
       if link_complete_timer then
@@ -314,7 +319,7 @@ function M.start_link()
   link_service:start()
   panel.set_mode("idle", "link starting…")
   -- Watch for the session to register, then subscribe once per session.
-  link_watch_timer = vim.uv.new_timer()
+  link_watch_timer = uv.new_timer()
   link_watch_timer:start(500, 500, vim.schedule_wrap(function()
     if not link_service then
       if link_watch_timer then
@@ -497,6 +502,23 @@ function M.ask(text)
 end
 
 function M.setup(opts)
+  -- Hard version guard: the plugin needs vim.uv / vim.system (0.10+).
+  -- A VM replacement can silently drop /opt/nvim and fall back to the
+  -- distro 0.9.5, which used to die here with a cryptic
+  -- "attempt to index field 'uv' (a nil value)" plus a press-ENTER
+  -- prompt. On an old Neovim, say so plainly and load nothing.
+  if vim.fn.has("nvim-0.10") ~= 1 then
+    local ver = vim.fn.execute("version"):match("NVIM v([%d%.]+)") or "?"
+    -- Defer the notice: an ERROR-level notify during startup is framed
+    -- as "Error detected while processing ..." and blocks the launch
+    -- behind a press-ENTER prompt. Scheduled after startup it just
+    -- shows in the message line and the editor opens normally.
+    vim.schedule(function()
+      vim.notify("muse.nvim needs Neovim 0.10+, found " .. ver .. " — reinstall 0.13",
+        vim.log.levels.ERROR)
+    end)
+    return
+  end
   opts = opts or {}
   M.config = vim.tbl_deep_extend("force", M.config, opts)
   -- The avatar is truecolour pixel art; without this the highlights fall

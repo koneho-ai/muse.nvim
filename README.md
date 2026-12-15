@@ -67,6 +67,8 @@ What works now (tested headless + live in tmux, Neovim 0.13.0):
 
 Neovim 0.10+ (0.13.0 tested). The plugin is plain Lua, no dependencies. A 21-second clip of the panel in action is in `docs/clip.mp4` — list buffers, append to the buffer, then a tour of the avatar states.
 
+> If the VM is ever replaced, `/opt/nvim` goes with it and plain `nvim` falls back to the distro 0.9.5. Reinstall 0.13.0 from the GitHub release tarball (`nvim-linux-x86_64.tar.gz` → `/opt/nvim`, symlink `/usr/local/bin/nvim`) and the plugin just works again. On an old Neovim the plugin now says so plainly instead of crashing — `muse.nvim needs Neovim 0.10+, found 0.9.5 — reinstall 0.13` — and loads nothing.
+
 Install it as a regular plugin — no launcher script, plain `nvim` just works:
 
 ```sh
