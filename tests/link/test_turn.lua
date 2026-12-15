@@ -146,6 +146,21 @@ do
     #out == 1 and out[1].text == "ab\tc\nd[2J", vim.inspect(out))
 end
 
+-- 7b. Multibyte UTF-8 survives strip_controls whole. Regression: the old
+-- byte pattern stripped \127-\159, eating continuation bytes — an em
+-- dash (E2 80 94) reached the panel as a lone E2, shown as "<e2>".
+do
+  local t = turn_mod.new(nil)
+  t:acknowledge(ack({ "user-1" }))
+  local text = "Done — renamed, “quoted”, niño, 🐰"
+  local out = t:feed(event("delta.text_append", {
+    message_id = "reply-1", reply_to_message_id = "user-1",
+    text = text .. "\x85\x7f",
+  }))
+  check("utf-8 kept whole, stray C1/DEL stripped",
+    #out == 1 and out[1].text == text, vim.inspect(out))
+end
+
 -- 8. agent.status sets busy/activity; task.status terminal finishes.
 do
   local now = 1000

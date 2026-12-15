@@ -38,11 +38,42 @@ local MAX_IGNORED_MESSAGES = 256
 local REPLY_QUIET_S = 3.0
 local EMPTY_REPLY_GRACE_S = 1.0
 
--- C0/C1 controls except tab and newline, so reply text cannot drive a terminal.
--- (%z is the NUL byte: a literal NUL inside the pattern string breaks
--- LuaJIT's pattern matcher, which reads patterns as C strings.)
+-- C0/C1 controls except tab and newline, so reply text cannot drive a
+-- terminal. UTF-8 aware: a byte-wise pattern over \127-\159 also eats
+-- the continuation bytes of multibyte characters (em dash is
+-- E2 80 94, both continuation bytes in that range), leaving a lone
+-- lead byte the panel renders as "<e2>" — seen in the demo video
+-- 2026-12-15. Valid multibyte sequences pass through whole; stray
+-- continuation/C1 bytes are dropped.
 local function strip_controls(text)
-  return (text:gsub("[%z\1-\8\11-\31\127-\159]", ""))
+  local out, i, n = {}, 1, #text
+  while i <= n do
+    local b = text:byte(i)
+    if b < 128 then
+      if b == 9 or b == 10 or (b >= 32 and b ~= 127) then
+        out[#out + 1] = text:sub(i, i)
+      end
+      i = i + 1
+    else
+      local len = (b >= 194 and b <= 223 and 2)
+        or (b >= 224 and b <= 239 and 3)
+        or (b >= 240 and b <= 244 and 4) or 0
+      local valid = len > 0 and i + len - 1 <= n
+      if valid then
+        for j = i + 1, i + len - 1 do
+          local cb = text:byte(j)
+          if cb < 128 or cb > 191 then valid = false break end
+        end
+      end
+      if valid then
+        out[#out + 1] = text:sub(i, i + len - 1)
+        i = i + len
+      else
+        i = i + 1
+      end
+    end
+  end
+  return table.concat(out)
 end
 
 local function transcript_text(value, message_id)
